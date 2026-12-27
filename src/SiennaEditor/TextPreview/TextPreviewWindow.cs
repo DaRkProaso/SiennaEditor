@@ -19,7 +19,7 @@ internal sealed class TextPreviewWindow : Window
     private VictoryRoadNames? names;
     private CancellationTokenSource? loadingNames;
     private string? documentLocale;
-    private (string[] Folders, string Locale, string? RomanizedLocale)? namesRequest;
+    private (string[] Folders, string Locale, string? RomanizedLocale, bool UseEnglishFallback)? namesRequest;
     private string renderedBody = "";
     private string renderedSpeaker = "";
     internal Task NamesLoading { get; private set; } = Task.CompletedTask;
@@ -171,17 +171,16 @@ internal sealed class TextPreviewWindow : Window
         string uiLocale = UiText.CurrentLanguage.Code == "es-ES" ? "es" : "en";
         string internationalLocale = documentLocale switch
         {
-            "en" or "es" or "fr" or "de" or "it" or "pt" or "zh_hans" or "zh_hant" => documentLocale,
-            "zh_cn" => "zh_hans",
-            "zh_tw" => "zh_hant",
-            "ja" when isFreeText => "ja",
-            _ => uiLocale
+            null => ChronicleProfile.LanguageForCulture(UiText.SystemCulture),
+            "ja" => uiLocale,
+            _ => documentLocale
         };
         bool useJapanese = settings.NameStyle == PreviewNameStyle.Japanese;
         string locale = useJapanese ? "ja" : internationalLocale;
-        string? romanizedLocale = documentLocale != "ja" ? internationalLocale : null;
+        string? romanizedLocale = documentLocale != "ja" && internationalLocale != "ja" ? internationalLocale : null;
+        bool useEnglishFallback = documentLocale is null && !useJapanese && locale != "en";
         if (namesRequest is { } prior && prior.Locale == locale && prior.RomanizedLocale == romanizedLocale &&
-            prior.Folders.SequenceEqual(settings.Folders))
+            prior.UseEnglishFallback == useEnglishFallback && prior.Folders.SequenceEqual(settings.Folders))
             return;
 
         loadingNames?.Cancel();
@@ -191,17 +190,16 @@ internal sealed class TextPreviewWindow : Window
         if (settings.IsEmpty || input.Text?.Contains('<') != true && speaker.Text?.Contains('<') != true)
             return;
 
-        namesRequest = (settings.Folders, locale, romanizedLocale);
-        NamesLoading = LoadNamesAsync(settings, locale, romanizedLocale);
+        namesRequest = (settings.Folders, locale, romanizedLocale, useEnglishFallback);
+        NamesLoading = LoadNamesAsync(settings, locale, romanizedLocale, useEnglishFallback);
     }
 
-    private async Task LoadNamesAsync(PreviewDumpSettings settings, string locale, string? romanizedLocale)
+    private async Task LoadNamesAsync(PreviewDumpSettings settings, string locale, string? romanizedLocale, bool useEnglishFallback)
     {
         using var request = new CancellationTokenSource();
         loadingNames = request;
         try
         {
-            bool useEnglishFallback = isFreeText && settings.NameStyle == PreviewNameStyle.International && locale != "en";
             VictoryRoadNames? loaded = await Task.Run(() =>
                 VictoryRoadNames.Load(settings, locale, request.Token, romanizedLocale) ??
                 (useEnglishFallback ? VictoryRoadNames.Load(settings, "en", request.Token, "en") : null),

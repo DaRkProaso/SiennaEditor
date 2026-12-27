@@ -11,7 +11,14 @@ internal static class ChronicleProfile
     {
         string[] parts = path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
         int text = Array.FindLastIndex(parts, segment => segment.Equals("text", StringComparison.OrdinalIgnoreCase));
-        return text >= 0 && text + 2 < parts.Length ? parts[text + 1].Replace('-', '_').ToLowerInvariant() : null;
+        if (text < 0 || text + 2 >= parts.Length) return null;
+        return parts[text + 1].Replace('-', '_').ToLowerInvariant() switch
+        {
+            "zh_cn" => "zh_hans",
+            "zh_tw" => "zh_hant",
+            string language when language is "en" or "es" or "fr" or "de" or "it" or "pt" or "ja" or "zh_hans" or "zh_hant" => language,
+            _ => null
+        };
     }
 
     internal static string LanguageForCulture(CultureInfo culture)
