@@ -14,6 +14,14 @@ internal static class VictoryRoadPackReader
 
     internal static Dictionary<string, byte[]> Read(string directory, IReadOnlySet<string> required, CancellationToken token)
     {
+        var result = ReadMatching(directory, required.Contains, token);
+        if (result.Count != required.Count)
+            throw new InvalidDataException(Translate("Ui.ARequiredAssetIsAbsentFromThe"));
+        return result;
+    }
+
+    internal static Dictionary<string, byte[]> ReadMatching(string directory, Func<string, bool> matches, CancellationToken token)
+    {
         var result = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         var decoder = new CriFsLib();
         Span<byte> header = stackalloc byte[4];
@@ -29,7 +37,7 @@ internal static class VictoryRoadPackReader
             {
                 if (string.IsNullOrEmpty(member.FileName)) continue;
                 string name = string.IsNullOrEmpty(member.Directory) ? member.FileName : member.Directory.TrimEnd('/') + "/" + member.FileName;
-                if (!required.Contains(name)) continue;
+                if (!matches(name)) continue;
                 token.ThrowIfCancellationRequested();
                 if (member.ExtractSize is < 1 or > MaximumAssetBytes || member.FileSize is < 1 or > MaximumAssetBytes ||
                     member.FileOffset < 0 || member.FileOffset > source.Length - member.FileSize)
@@ -47,8 +55,6 @@ internal static class VictoryRoadPackReader
             }
         }
 
-        if (result.Count != required.Count)
-            throw new InvalidDataException(Translate("Ui.ARequiredAssetIsAbsentFromThe"));
         return result;
     }
 

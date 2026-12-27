@@ -270,22 +270,7 @@ public sealed partial class EditorWindow
             var entries = legacy
                 ? await LegacyBatch.ReadAsync(text, selectedCatalog, PickLegacyRoot, token)
                 : await Task.Run(() => BatchCfg.Read(text, token), token);
-            int skipped = 0;
-            if (modifiedOnly.IsChecked == true)
-            {
-                if (entries.FirstOrDefault(entry => entry.IsModified is null) is { } unknown)
-                    throw new InvalidDataException(legacy
-                        ? Translate("Ui.ChangesCannotBeVerifiedForTurnOff", unknown.RelativePath)
-                        : Translate("Ui.ThisBatchWasCreatedWithoutChangeTracking"));
-                int originalCount = entries.Count;
-                entries = entries.Where(entry => entry.IsModified == true).ToArray();
-                skipped = originalCount - entries.Count;
-                if (entries.Count == 0)
-                {
-                    status.Text = Translate("Ui.NoFilesWereModified");
-                    return;
-                }
-            }
+            bool onlyModified = modifiedOnly.IsChecked == true;
             status.Text = Translate("Ui.ChooseWhereToSaveTheExtractedFiles");
             var folders = await dialog.StorageProvider.OpenFolderPickerAsync(new()
             {
@@ -296,14 +281,19 @@ public sealed partial class EditorWindow
             token.ThrowIfCancellationRequested();
             string destination = folders[0].TryGetLocalPath() ?? throw new IOException(Translate("Ui.ChooseALocalFolder"));
             status.Text = Translate("Ui.PreparingOutputFiles");
-            int saved = await Task.Run(() => BatchCfg.ExtractAsync(entries, destination, selected, files =>
+            var (saved, skipped) = await Task.Run(() => BatchCfg.ExtractAsync(entries, destination, selected, files =>
                 Avalonia.Threading.Dispatcher.UIThread.InvokeAsync(() =>
                 {
                     string names = string.Join("\n", files.Take(4));
                     if (files.Count > 4) names += Translate("Ui.AndMore", files.Count - 4);
                     return AskAsync(dialog, Translate("Ui.ReplaceExistingFiles"),
                         Translate("Ui.FilesAlreadyExistInTheDestinationReplace", names), Translate("Ui.Replace"), Translate("Ui.Cancel"));
-                }), token), token);
+                }), token, path, onlyModified), token);
+            if (saved == 0)
+            {
+                status.Text = Translate("Ui.NoFilesWereModified");
+                return;
+            }
             status.Text = skipped == 0 ? Translate("Ui.ExportedDocuments", saved) : Translate("Ui.ExportedDocumentsSkippedUnchanged", saved, skipped);
 
             async Task<IStorageFolder?> BatchFolder()

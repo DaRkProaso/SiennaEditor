@@ -3,6 +3,8 @@ using SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad;
 
 namespace SiennaEditor;
 
+internal enum PreviewNameStyle { International, Japanese }
+
 internal sealed record PreviewDumpSettings(params string[] Folders)
 {
     internal const int DefaultRenderFps = 60;
@@ -11,6 +13,7 @@ internal sealed record PreviewDumpSettings(params string[] Folders)
     public int RenderFps { get; init; } = DefaultRenderFps;
     public bool AlwaysOnTop { get; init; }
     public string? Speaker { get; init; }
+    public PreviewNameStyle NameStyle { get; init; }
 
     private static string SettingsFile => Environment.GetEnvironmentVariable("SIENNA_TEXT_PREVIEW_SETTINGS")
         ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiennaEditor", "dumps.json");
@@ -29,12 +32,15 @@ internal sealed record PreviewDumpSettings(params string[] Folders)
             bool alwaysOnTop = root.TryGetProperty(nameof(AlwaysOnTop), out var top) && top.ValueKind == JsonValueKind.True;
             string? speaker = root.TryGetProperty(nameof(Speaker), out var savedSpeaker) && savedSpeaker.ValueKind == JsonValueKind.String
                 ? savedSpeaker.GetString() : null;
+            var nameStyle = root.TryGetProperty(nameof(NameStyle), out var style) &&
+                style.ValueKind == JsonValueKind.Number && style.TryGetInt32(out int savedStyle) &&
+                savedStyle == (int)PreviewNameStyle.Japanese ? PreviewNameStyle.Japanese : PreviewNameStyle.International;
             if (root.TryGetProperty(nameof(Folders), out var folders))
-                return new(folders.Deserialize<string[]>() ?? []) { RenderFps = fps, AlwaysOnTop = alwaysOnTop, Speaker = speaker };
+                return new(folders.Deserialize<string[]>() ?? []) { RenderFps = fps, AlwaysOnTop = alwaysOnTop, Speaker = speaker, NameStyle = nameStyle };
             string[] legacy = new[] { "Dump", "Steam" }.Select(key =>
                 root.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.String
                     ? value.GetString() : null).OfType<string>().Where(path => path.Length > 0).ToArray();
-            return new(legacy) { RenderFps = fps, AlwaysOnTop = alwaysOnTop, Speaker = speaker };
+            return new(legacy) { RenderFps = fps, AlwaysOnTop = alwaysOnTop, Speaker = speaker, NameStyle = nameStyle };
         }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
         {
@@ -97,6 +103,51 @@ internal sealed class PreviewDump(PreviewDumpSettings settings)
         return loose;
     }
 
+    internal bool HasNameSource
+    {
+        get
+        {
+            if (packedRoot is not null) return true;
+            if (looseRoot is null) return false;
+            string character = Path.Combine(looseRoot, "common", "gamedata", "character");
+            try
+            {
+                return Directory.Exists(character) &&
+                    Directory.EnumerateFiles(character, "chara_base_*.cfg.bin").Any() &&
+                    Directory.EnumerateFiles(character, "chara_name_tag_*.cfg.bin").Any() &&
+                    File.Exists(Path.Combine(looseRoot, "common", "text", "ja", "chara_text.cfg.bin"));
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.WriteLine(error);
+                return false;
+            }
+        }
+    }
+
+    internal Dictionary<string, byte[]> ReadMatchingResources(IEnumerable<string> directories,
+        Func<string, bool> matches, Func<IEnumerable<string>, bool> complete, CancellationToken token)
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        if (looseRoot is not null)
+        {
+            foreach (string relative in directories)
+            {
+                string directory = Path.Combine(looseRoot, relative[5..]);
+                if (!Directory.Exists(directory)) continue;
+                foreach (string path in Directory.EnumerateFiles(directory, "*.cfg.bin"))
+                {
+                    token.ThrowIfCancellationRequested();
+                    string key = relative + "/" + Path.GetFileName(path);
+                    if (matches(key)) files.Add(key, File.ReadAllBytes(path));
+                }
+            }
+        }
+
+        return packedRoot is null || complete(files.Keys) ? files
+            : VictoryRoadPackReader.ReadMatching(Path.Combine(packedRoot, "data", "packs"), matches, token);
+    }
+
     public static bool HasPackedAssets(string folder) => NormalizePacked(folder) is not null;
 
     private static string? NormalizePacked(string folder)
@@ -115,8 +166,8 @@ internal sealed class PreviewDump(PreviewDumpSettings settings)
         if (string.IsNullOrWhiteSpace(directory) || !Directory.Exists(directory)) return null;
         static bool IsData(string path) => Directory.Exists(Path.Combine(path, "common"))
             && Directory.Exists(Path.Combine(path, "dx11"));
-        if (IsData(directory)) return Path.GetFullPath(directory);
         string data = Path.Combine(directory, "data");
-        return IsData(data) ? Path.GetFullPath(data) : null;
+        if (IsData(data)) return Path.GetFullPath(data);
+        return IsData(directory) ? Path.GetFullPath(directory) : null;
     }
 }

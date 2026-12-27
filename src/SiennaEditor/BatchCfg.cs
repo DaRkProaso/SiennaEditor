@@ -142,8 +142,9 @@ internal static class BatchCfg
         }
     }
 
-    public static async Task<int> ExtractAsync(IReadOnlyList<BatchDocumentEntry> entries, string destination, DocumentExportFormat format,
-        Func<IReadOnlyList<string>, Task<bool>> confirmOverwrite, CancellationToken token)
+    public static async Task<(int Saved, int Skipped)> ExtractAsync(IReadOnlyList<BatchDocumentEntry> entries, string destination, DocumentExportFormat format,
+        Func<IReadOnlyList<string>, Task<bool>> confirmOverwrite, CancellationToken token,
+        string? batchPath = null, bool modifiedOnly = false)
     {
         if (entries.Count == 0) throw new InvalidDataException(Translate("Ui.TheBatchCFGDoesNotContainAnyDocuments"));
         destination = ResolveDirectory(destination);
@@ -151,7 +152,16 @@ internal static class BatchCfg
         data = Directory.Exists(data) ? ResolveDirectory(data) : Path.GetFullPath(data);
         var targets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var directories = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var outputs = new List<(BatchDocumentEntry Entry, string Target, bool Replace)>(entries.Count);
+        var outputs = new List<(BatchDocumentEntry? Entry, string Target, bool Replace)>(entries.Count);
+        string? stateFile = batchPath is null ? null : Path.Combine(destination,
+            ".sienna-batch-" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+                TrackingPath(Path.GetFullPath(batchPath)) + "\n" + TrackingPath(destination) + "\n" + format))) + ".json");
+        if (stateFile is not null) ValidateDestination(stateFile, destination, allowExistingTarget: true);
+        byte[]? previousState = stateFile is not null && File.Exists(stateFile) ? File.ReadAllBytes(stateFile) : null;
+        var state = previousState is null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : new Dictionary<string, string>(JsonSerializer.Deserialize<Dictionary<string, string>>(previousState)
+                ?? throw new InvalidDataException(Translate("Ui.InvalidChangeTrackingFingerprint")), StringComparer.OrdinalIgnoreCase);
+        int skipped = 0;
         foreach (var entry in entries)
         {
             token.ThrowIfCancellationRequested();
@@ -159,6 +169,26 @@ internal static class BatchCfg
             var parts = relative.Split('/');
             parts[^1] = NormalizeRelativePath(DocumentFiles.ExportFileName(parts[^1], format));
             string target = Path.Combine(destination, Path.Combine(parts));
+            if (stateFile is not null && string.Equals(target, stateFile, StringComparison.OrdinalIgnoreCase))
+                throw new IOException(Translate("Ui.MoreThanOneBatchDocumentUsesThe", relative));
+            if (stateFile is not null || modifiedOnly)
+            {
+                string fingerprint = Fingerprint(entry.Document);
+                if (modifiedOnly)
+                {
+                    bool? changed = state.TryGetValue(relative, out string? exported)
+                        ? !string.Equals(exported, fingerprint, StringComparison.OrdinalIgnoreCase)
+                        : entry.IsModified;
+                    if (changed is null)
+                        throw new InvalidDataException(Translate("Ui.ChangesCannotBeVerifiedForTurnOff", relative));
+                    if (changed == false)
+                    {
+                        skipped++;
+                        continue;
+                    }
+                }
+                state[relative] = fingerprint;
+            }
             string key = NameKey(target);
             if (!targets.Add(key) || directories.Contains(key))
                 throw new IOException(Translate("Ui.MoreThanOneBatchDocumentUsesThe", string.Join('/', parts)));
@@ -177,15 +207,20 @@ internal static class BatchCfg
             outputs.Add((entry, target, attributes.HasValue));
         }
 
+        int saved = outputs.Count;
+        if (saved == 0) return (0, skipped);
         var replacements = outputs.Where(output => output.Replace).Select(output => Path.GetRelativePath(destination, output.Target)).ToArray();
         if (replacements.Length != 0 && !await confirmOverwrite(replacements).ConfigureAwait(false))
             throw new OperationCanceledException();
         token.ThrowIfCancellationRequested();
 
+        if (stateFile is not null)
+            outputs.Add((null, stateFile, previousState is not null));
         string staging = Path.Combine(destination, ".sienna-batch-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(staging);
         var fingerprints = new byte[outputs.Count][];
         bool preserveStaging = false;
+        bool committed = false;
         try
         {
             for (int i = 0; i < outputs.Count; i++)
@@ -194,13 +229,14 @@ internal static class BatchCfg
                 var output = outputs[i];
                 try
                 {
-                    byte[] bytes = DocumentFiles.EncodeExport(output.Entry.Document, format);
+                    byte[] bytes = output.Entry is null ? JsonSerializer.SerializeToUtf8Bytes(state)
+                        : DocumentFiles.EncodeExport(output.Entry.Document, format);
                     fingerprints[i] = SHA256.HashData(bytes);
                     DocumentFiles.WriteNew(StagedFile(i), bytes);
                 }
                 catch (Exception error) when (error is IOException or InvalidDataException or ArgumentException or InvalidOperationException or FormatException or OverflowException)
                 {
-                    throw new IOException($"{output.Entry.RelativePath}: {error.Message}", error);
+                    throw new IOException($"{output.Entry?.RelativePath ?? Path.GetFileName(output.Target)}: {error.Message}", error);
                 }
             }
             token.ThrowIfCancellationRequested();
@@ -213,6 +249,9 @@ internal static class BatchCfg
                 {
                     CreateParent(Path.GetDirectoryName(output.Target)!);
                     CheckOutput(output.Target, output.Replace);
+                    if (output.Entry is null && previousState is not null &&
+                        !File.ReadAllBytes(output.Target).AsSpan().SequenceEqual(previousState))
+                        throw new IOException(Translate("Ui.TheFileSelectedForReplacementHasChanged", output.Target));
                     if (output.Replace) File.Replace(StagedFile(published), output.Target, BackupFile(published));
                     else File.Move(StagedFile(published), output.Target, overwrite: false);
                     published++;
@@ -254,7 +293,8 @@ internal static class BatchCfg
                 }
                 throw;
             }
-            return published;
+            committed = true;
+            return (saved, skipped);
 
             void CreateParent(string parent)
             {
@@ -271,7 +311,17 @@ internal static class BatchCfg
                 }
             }
         }
-        finally { if (!preserveStaging) Directory.Delete(staging, recursive: true); }
+        finally
+        {
+            if (!preserveStaging)
+            {
+                try { Directory.Delete(staging, recursive: true); }
+                catch (Exception error) when (committed && error is (IOException or UnauthorizedAccessException))
+                {
+                    System.Diagnostics.Trace.WriteLine(error);
+                }
+            }
+        }
 
         void CheckOutput(string target, bool replace)
         {
@@ -302,6 +352,9 @@ internal static class BatchCfg
 
     private static string Fingerprint(CfgDocument document) => Convert.ToHexString(
         SHA256.HashData(Encoding.UTF8.GetBytes(CfgTextCodec.Write(document).ReplaceLineEndings("\n"))));
+
+    private static string TrackingPath(string path) =>
+        OperatingSystem.IsWindows() ? path.ToUpperInvariant() : path;
 
     private static string NameKey(string name) => name.Normalize(NormalizationForm.FormC);
 

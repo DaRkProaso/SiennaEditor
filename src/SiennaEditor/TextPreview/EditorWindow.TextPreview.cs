@@ -17,6 +17,7 @@ public sealed partial class EditorWindow
     private PreviewDumpSettings dumpSettings = PreviewDumpSettings.Read();
     private TextPreviewWindow? textPreview;
     private PreviewFieldTarget? previewField;
+    private ComboBox? previewNameStyle;
 
     private sealed record PreviewFieldTarget(EditorSession Session, CfgDocument Document, CfgRow Row,
         int RootIndex, IReadOnlyList<int> Path);
@@ -97,9 +98,10 @@ public sealed partial class EditorWindow
                 : null;
         bool fieldMode = previewField is not null;
         previewFont = field is null ? "font_def" : ChronicleProfile.FontForPath(active.SourcePath);
+        string? language = fieldMode ? ChronicleProfile.LanguageForPath(active.SourcePath) : null;
         if (textPreview is not null)
         {
-            textPreview.SetSource(!fieldMode, field is { IsNull: false } ? field.Text : null, previewFont, dumpSettings, newField: !sameField);
+            textPreview.SetSource(!fieldMode, field is { IsNull: false } ? field.Text : null, previewFont, dumpSettings, newField: !sameField, language: language);
             textPreview.Activate();
             return textPreview;
         }
@@ -121,7 +123,7 @@ public sealed partial class EditorWindow
             if (preview.Speaker != initialSpeaker)
                 SavePreviewPreferences(dumpSettings with { Speaker = preview.Speaker });
         };
-        preview.SetSource(!fieldMode, field is { IsNull: false } ? field.Text : null, previewFont, dumpSettings, newField: fieldMode);
+        preview.SetSource(!fieldMode, field is { IsNull: false } ? field.Text : null, previewFont, dumpSettings, newField: fieldMode, language: language);
         preview.Show(this);
         return preview;
     }
@@ -133,8 +135,10 @@ public sealed partial class EditorWindow
         try
         {
             settings.Save();
+            bool namesChanged = dumpSettings.NameStyle != settings.NameStyle;
             dumpSettings = settings;
-            textPreview?.SetPreferences(settings);
+            if (namesChanged) textPreview?.UpdateResources(settings);
+            else textPreview?.SetPreferences(settings);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
@@ -228,6 +232,30 @@ public sealed partial class EditorWindow
                 SavePreviewPreferences(dumpSettings with { AlwaysOnTop = enabled });
         };
 
+        var nameLabel = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        BindText(nameLabel, TextBlock.TextProperty, "Ui.PreviewNameStyle");
+        var international = new ComboBoxItem();
+        var japanese = new ComboBoxItem();
+        BindText(international, ContentControl.ContentProperty, "Ui.PreviewNamesInternational");
+        BindText(japanese, ContentControl.ContentProperty, "Ui.PreviewNamesJapanese");
+        var names = new ComboBox
+        {
+            Items = { international, japanese },
+            SelectedIndex = (int)dumpSettings.NameStyle,
+            IsEnabled = new PreviewDump(dumpSettings).HasNameSource
+        };
+        previewNameStyle = names;
+        BindText(names, AutomationProperties.NameProperty, "Ui.PreviewNameStyle");
+        names.SelectionChanged += (_, _) =>
+        {
+            if (names.IsEnabled && names.SelectedIndex is 0 or 1)
+                SavePreviewPreferences(dumpSettings with { NameStyle = (PreviewNameStyle)names.SelectedIndex });
+        };
+        var nameRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 12, Children = { nameLabel, names }
+        };
+
         var frameRate = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 12,
@@ -236,7 +264,7 @@ public sealed partial class EditorWindow
         return new StackPanel
         {
             Margin = new Thickness(22), Spacing = 8, VerticalAlignment = VerticalAlignment.Top,
-            Children = { frameRate, alwaysOnTop }
+            Children = { frameRate, alwaysOnTop, nameRow }
         };
     }
 
@@ -285,6 +313,7 @@ public sealed partial class EditorWindow
                 next = dumpSettings with { Folders = next.Folders };
                 next.Save();
                 dumpSettings = next;
+                if (previewNameStyle is { } names) names.IsEnabled = new PreviewDump(next).HasNameSource;
                 textPreview?.UpdateResources(dumpSettings);
                 if (textPreview?.IsVisible == true) dialog.Close();
             }

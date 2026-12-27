@@ -15,7 +15,15 @@ internal static class Program
         RegisterMacBundleLibraries();
         UiText.Initialize();
         if (CommandLine.IsCommand(args)) return CommandLine.Run(args);
-        return AppBuilder.Configure<App>().UsePlatformDetect().StartWithClassicDesktopLifetime(args);
+        string[] paths = DesktopFileActivation.GetPaths(args);
+        using var activation = new DesktopFileActivation();
+        if (!activation.TryBecomePrimary())
+        {
+            if (DesktopFileActivation.SendAsync(paths).GetAwaiter().GetResult()) return 0;
+            if (!activation.TryBecomePrimary()) return 1;
+        }
+        return AppBuilder.Configure(() => new App { DesktopActivation = activation })
+            .UsePlatformDetect().StartWithClassicDesktopLifetime(paths);
     }
 
     private static void RegisterMacBundleLibraries()
@@ -36,6 +44,8 @@ internal static class Program
 
 public sealed class App : Application
 {
+    internal DesktopFileActivation? DesktopActivation { get; init; }
+
     public override void Initialize()
     {
         Name = "Sienna Editor";
@@ -59,6 +69,7 @@ public sealed class App : Application
             bool opened = false, opening = false;
             if (lifetime is not null) lifetime.Activated += FileActivated;
             window.BecameIdle += Drain;
+            DesktopActivation?.Listen(paths => Dispatcher.UIThread.Post(() => Enqueue(paths)));
             window.Opened += (_, _) =>
             {
                 opened = true;
@@ -74,12 +85,20 @@ public sealed class App : Application
             void FileActivated(object? sender, ActivatedEventArgs args)
             {
                 if (args is not FileActivatedEventArgs files) return;
-                Dispatcher.UIThread.Post(() =>
+                Dispatcher.UIThread.Post(() => Enqueue(files.Files.Select(file => file.TryGetLocalPath()).OfType<string>()));
+            }
+
+            void Enqueue(IEnumerable<string> paths)
+            {
+                foreach (string path in paths)
+                    if (!pending.Contains(path)) pending.Enqueue(path);
+                if (opened)
                 {
-                    foreach (var file in files.Files)
-                        if (file.TryGetLocalPath() is { } path && !pending.Contains(path)) pending.Enqueue(path);
-                    Drain();
-                });
+                    if (window.WindowState == Avalonia.Controls.WindowState.Minimized)
+                        window.WindowState = Avalonia.Controls.WindowState.Normal;
+                    window.Activate();
+                }
+                Drain();
             }
 
             async void Drain()

@@ -8,6 +8,7 @@ using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 
+using SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad;
 using SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad.Chronicle;
 
 namespace SiennaEditor;
@@ -15,6 +16,13 @@ namespace SiennaEditor;
 internal sealed class TextPreviewWindow : Window
 {
     internal const double SecondsPerUnit = 0.008;
+    private VictoryRoadNames? names;
+    private CancellationTokenSource? loadingNames;
+    private string? documentLocale;
+    private (string[] Folders, string Locale, string? RomanizedLocale)? namesRequest;
+    private string renderedBody = "";
+    private string renderedSpeaker = "";
+    internal Task NamesLoading { get; private set; } = Task.CompletedTask;
     private readonly ChroniclePreviewCanvas canvas = new();
     private readonly TextBox speaker = new();
     private readonly TextBox input = new() { AcceptsReturn = true, MinHeight = 96, MaxHeight = 144, TextWrapping = TextWrapping.Wrap };
@@ -105,6 +113,7 @@ internal sealed class TextPreviewWindow : Window
             activation.Dispose();
             statusBinding?.Dispose();
             loading?.Cancel();
+            loadingNames?.Cancel();
             ClearAssets();
         };
     }
@@ -128,13 +137,14 @@ internal sealed class TextPreviewWindow : Window
             desktop.Windows.Any(window => window.IsActive);
     }
 
-    public void SetSource(bool freeText, string? text, string fontName, PreviewDumpSettings settings, bool newField = false)
+    public void SetSource(bool freeText, string? text, string fontName, PreviewDumpSettings settings, bool newField = false, string? language = null)
     {
         SetPreferences(settings);
         bool changingMode = isFreeText != freeText;
         if (changingMode && isFreeText) freeTextDraft = input.Text ?? "";
         isFreeText = freeText;
         documentFont = fontName;
+        documentLocale = language;
         save.IsVisible = !freeText;
         if (freeText && changingMode)
             input.Text = freeTextDraft;
@@ -145,22 +155,77 @@ internal sealed class TextPreviewWindow : Window
         }
         else if (!freeText)
             SyncFieldText(text);
+        RefreshNames(settings);
         RefreshFont(settings);
     }
 
     public void UpdateResources(PreviewDumpSettings settings)
     {
         SetPreferences(settings);
+        RefreshNames(settings);
         RefreshFont(settings);
     }
 
+    private void RefreshNames(PreviewDumpSettings settings)
+    {
+        string uiLocale = UiText.CurrentLanguage.Code == "es-ES" ? "es" : "en";
+        string internationalLocale = documentLocale switch
+        {
+            "en" or "es" or "fr" or "de" or "it" or "pt" or "zh_hans" or "zh_hant" => documentLocale,
+            "zh_cn" => "zh_hans",
+            "zh_tw" => "zh_hant",
+            _ => uiLocale
+        };
+        bool useJapanese = settings.NameStyle == PreviewNameStyle.Japanese;
+        string locale = useJapanese ? "ja" : internationalLocale;
+        string? romanizedLocale = documentLocale != "ja" ? internationalLocale : null;
+        if (namesRequest is { } prior && prior.Locale == locale && prior.RomanizedLocale == romanizedLocale &&
+            prior.Folders.SequenceEqual(settings.Folders))
+            return;
+
+        loadingNames?.Cancel();
+        names = null;
+        namesRequest = null;
+        NamesLoading = Task.CompletedTask;
+        if (settings.IsEmpty || input.Text?.Contains('<') != true && speaker.Text?.Contains('<') != true)
+            return;
+
+        namesRequest = (settings.Folders, locale, romanizedLocale);
+        NamesLoading = LoadNamesAsync(settings, locale, romanizedLocale);
+    }
+
+    private async Task LoadNamesAsync(PreviewDumpSettings settings, string locale, string? romanizedLocale)
+    {
+        using var request = new CancellationTokenSource();
+        loadingNames = request;
+        try
+        {
+            VictoryRoadNames? loaded = await Task.Run(() => VictoryRoadNames.Load(settings, locale, request.Token, romanizedLocale), request.Token);
+            if (closed || request.IsCancellationRequested) return;
+            names = loaded;
+            if (requested is { } current) RefreshFont(current);
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            InvalidOperationException or ArgumentException or FormatException or OverflowException or KeyNotFoundException)
+        {
+            Trace.WriteLine(error);
+        }
+        finally
+        {
+            if (ReferenceEquals(loadingNames, request)) loadingNames = null;
+        }
+    }
+
     private string EffectiveFont() =>
-        documentFont == "font_def" && (ChronicleFont.HasJapaneseReading(input.Text) || ChronicleFont.HasJapaneseReading(speaker.Text))
+        documentFont == "font_def" && (ChronicleFont.HasJapaneseReading(renderedBody) || ChronicleFont.HasJapaneseReading(renderedSpeaker))
             ? "font_ja"
             : documentFont;
 
     private void RefreshFont(PreviewDumpSettings settings)
     {
+        renderedBody = names?.Expand(input.Text ?? "") ?? input.Text ?? "";
+        renderedSpeaker = names?.Expand(speaker.Text ?? "") ?? speaker.Text ?? "";
         string effectiveFont = EffectiveFont();
         bool sameFolders = requested is not null && requested.Folders.SequenceEqual(settings.Folders);
         requested = settings;
@@ -177,7 +242,9 @@ internal sealed class TextPreviewWindow : Window
 
     private void UpdateText()
     {
-        if (requested is { } settings) RefreshFont(settings);
+        if (requested is not { } settings) return;
+        RefreshNames(settings);
+        RefreshFont(settings);
     }
 
     public void UpdateField(string? text)
@@ -305,8 +372,8 @@ internal sealed class TextPreviewWindow : Window
     {
         StopAnimation();
         if (assets is not { Font: var currentFont }) return;
-        bodyLayout = currentFont.Layout(input.Text ?? "");
-        var name = currentFont.Layout(speaker.Text ?? "", reserveRubyWidth: false);
+        bodyLayout = currentFont.Layout(renderedBody);
+        var name = currentFont.Layout(renderedSpeaker, reserveRubyWidth: false);
         nameLayout = name.Lines[0];
         textLayerDirty = true;
         visibleUnits = bodyLayout.Count;

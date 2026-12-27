@@ -101,6 +101,7 @@ public sealed partial class EditorWindow
             try
             {
                 UiText.Change(selected);
+                textPreview?.UpdateResources(dumpSettings);
                 foreach (var session in sessions)
                 {
                     if (session.SourcePath.Length != 0 || ReferenceEquals(session, active)) continue;
@@ -122,6 +123,7 @@ public sealed partial class EditorWindow
         dialog.Closed += (_, _) =>
         {
             statusBinding.Dispose();
+            previewNameStyle = null;
             if (Profiles.Parent is Panel panel) panel.Children.Remove(Profiles);
             dialog.Content = null; settingsWindow = null; settingsTabs = null;
         };
