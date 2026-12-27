@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad.Chronicle;
 
 internal static class ChronicleProfile
@@ -12,7 +14,21 @@ internal static class ChronicleProfile
         return text >= 0 && text + 2 < parts.Length ? parts[text + 1].Replace('-', '_').ToLowerInvariant() : null;
     }
 
-    internal static string FontForPath(string path) => LanguageForPath(path) switch
+    internal static string LanguageForCulture(CultureInfo culture)
+    {
+        string language = culture.TwoLetterISOLanguageName;
+        if (language == "zh")
+        {
+            string[] parts = culture.Name.Split('-');
+            if (parts.Contains("Hans", StringComparer.OrdinalIgnoreCase)) return "zh_hans";
+            return parts.Any(part => part.Equals("Hant", StringComparison.OrdinalIgnoreCase) || part is "TW" or "HK" or "MO")
+                ? "zh_hant" : "zh_hans";
+        }
+
+        return language is "en" or "es" or "fr" or "de" or "it" or "pt" or "ja" ? language : "en";
+    }
+
+    internal static string FontForLanguage(string? language) => language switch
     {
             "ja" => "font_ja",
             "zh_hans" or "zh_cn" => "font_zh_hans",

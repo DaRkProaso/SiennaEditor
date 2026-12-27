@@ -174,6 +174,7 @@ internal sealed class TextPreviewWindow : Window
             "en" or "es" or "fr" or "de" or "it" or "pt" or "zh_hans" or "zh_hant" => documentLocale,
             "zh_cn" => "zh_hans",
             "zh_tw" => "zh_hant",
+            "ja" when isFreeText => "ja",
             _ => uiLocale
         };
         bool useJapanese = settings.NameStyle == PreviewNameStyle.Japanese;
@@ -200,7 +201,11 @@ internal sealed class TextPreviewWindow : Window
         loadingNames = request;
         try
         {
-            VictoryRoadNames? loaded = await Task.Run(() => VictoryRoadNames.Load(settings, locale, request.Token, romanizedLocale), request.Token);
+            bool useEnglishFallback = isFreeText && settings.NameStyle == PreviewNameStyle.International && locale != "en";
+            VictoryRoadNames? loaded = await Task.Run(() =>
+                VictoryRoadNames.Load(settings, locale, request.Token, romanizedLocale) ??
+                (useEnglishFallback ? VictoryRoadNames.Load(settings, "en", request.Token, "en") : null),
+                request.Token);
             if (closed || request.IsCancellationRequested) return;
             names = loaded;
             if (requested is { } current) RefreshFont(current);

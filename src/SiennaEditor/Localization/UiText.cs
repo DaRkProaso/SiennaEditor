@@ -24,6 +24,7 @@ internal static class UiText
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SiennaEditor", "language.json");
 
     internal static Language CurrentLanguage { get; private set; } = Languages[0];
+    internal static CultureInfo SystemCulture { get; private set; } = CultureInfo.CurrentUICulture;
 
     internal static void Initialize()
     {
@@ -38,7 +39,8 @@ internal static class UiText
             System.Diagnostics.Trace.WriteLine(error);
         }
 
-        string systemLanguage = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName;
+        SystemCulture = CultureInfo.CurrentUICulture;
+        string systemLanguage = SystemCulture.TwoLetterISOLanguageName;
         Apply(Languages.FirstOrDefault(language => language.Code == preference)
             ?? Languages.FirstOrDefault(language => CultureInfo.GetCultureInfo(language.Code).TwoLetterISOLanguageName == systemLanguage)
             ?? Languages[0]);

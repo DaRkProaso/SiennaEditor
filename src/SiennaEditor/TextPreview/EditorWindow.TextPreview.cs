@@ -97,8 +97,9 @@ public sealed partial class EditorWindow
                 ? new(active, original, choice.Row, field.RootIndex, field.Path)
                 : null;
         bool fieldMode = previewField is not null;
-        previewFont = field is null ? "font_def" : ChronicleProfile.FontForPath(active.SourcePath);
-        string? language = fieldMode ? ChronicleProfile.LanguageForPath(active.SourcePath) : null;
+        string? language = fieldMode ? ChronicleProfile.LanguageForPath(active.SourcePath)
+            : ChronicleProfile.LanguageForCulture(UiText.SystemCulture);
+        previewFont = ChronicleProfile.FontForLanguage(language);
         if (textPreview is not null)
         {
             textPreview.SetSource(!fieldMode, field is { IsNull: false } ? field.Text : null, previewFont, dumpSettings, newField: !sameField, language: language);
