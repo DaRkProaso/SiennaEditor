@@ -20,7 +20,7 @@ internal sealed class TextPreviewWindow : Window
     private VictoryRoadNames? names;
     private CancellationTokenSource? loadingNames;
     private string? documentLocale;
-    private (string[] Folders, string Locale, string? RomanizedLocale, bool UseEnglishFallback)? namesRequest;
+    private (string[] Folders, string Locale, string? RomanizedLocale, bool UseEnglishFallback, string? SearchLocale)? namesRequest;
     private string renderedBody = "";
     private string renderedSpeaker = "";
     internal Task NamesLoading { get; private set; } = Task.CompletedTask;
@@ -46,6 +46,21 @@ internal sealed class TextPreviewWindow : Window
     private readonly Button side = new();
     private IDisposable? sideBinding;
     private bool showsRival;
+    private readonly Button previousVersion = new() { Content = "◂" };
+    private readonly Button nextVersion = new() { Content = "▸" };
+    private readonly TextBlock versionNumber = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly StackPanel versionRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, IsVisible = false };
+    private readonly CheckBox worn = new() { IsVisible = false };
+    private readonly CheckBox keeper = new() { IsVisible = false };
+    private IReadOnlyList<CharacterVersion> versions = [];
+    private int version;
+    private readonly Button previousKit = new() { Content = "◂" };
+    private readonly Button nextKit = new() { Content = "▸" };
+    private readonly TextBlock kitName = new() { VerticalAlignment = VerticalAlignment.Center };
+    private readonly StackPanel kitRow = new() { Orientation = Orientation.Horizontal, Spacing = 8, IsVisible = false };
+    private StackPanel? characterRow;
+    private int kit;
+    private bool choosingKit;
     private CancellationTokenSource? loadingPortraits;
     private uint? character;
     private int requestedProfile;
@@ -95,7 +110,7 @@ internal sealed class TextPreviewWindow : Window
         profiles.SelectedIndex = 0;
         profiles.SelectionChanged += (_, _) =>
         {
-            if (profiles.SelectedIndex >= 0 && requested is { } settings) RefreshFont(settings);
+            if (profiles.SelectedIndex >= 0) UpdateText();
         };
         RenderFps = renderFps;
         BindText(animate, ContentControl.ContentProperty, "Ui.TypewriteText");
@@ -103,6 +118,24 @@ internal sealed class TextPreviewWindow : Window
         animate.Click += (_, _) => StartAnimation();
         ShowSide(rival: false);
         side.Click += (_, _) => ShowSide(!showsRival);
+        versionRow.Children.AddRange([previousVersion, versionNumber, nextVersion]);
+        BindText(previousVersion, AutomationProperties.NameProperty, "Ui.PreviousVersion");
+        BindText(previousVersion, ToolTip.TipProperty, "Ui.PreviousVersion");
+        BindText(nextVersion, AutomationProperties.NameProperty, "Ui.NextVersion");
+        BindText(nextVersion, ToolTip.TipProperty, "Ui.NextVersion");
+        kitRow.Children.AddRange([previousKit, kitName, nextKit]);
+        BindText(previousKit, AutomationProperties.NameProperty, "Ui.PreviousUniform");
+        BindText(previousKit, ToolTip.TipProperty, "Ui.PreviousUniform");
+        BindText(nextKit, AutomationProperties.NameProperty, "Ui.NextUniform");
+        BindText(nextKit, ToolTip.TipProperty, "Ui.NextUniform");
+        previousKit.Click += (_, _) => ShowKit(-1);
+        nextKit.Click += (_, _) => ShowKit(1);
+        BindText(worn, ContentControl.ContentProperty, "Ui.WornUniform");
+        previousVersion.Click += (_, _) => ShowVersion(-1);
+        nextVersion.Click += (_, _) => ShowVersion(1);
+        worn.IsCheckedChanged += (_, _) => ReloadPortraits();
+        BindText(keeper, ContentControl.ContentProperty, "Ui.KeeperUniform");
+        keeper.IsCheckedChanged += (_, _) => ReloadPortraits();
         BindText(save, ContentControl.ContentProperty, "Ui.Save");
         save.Click += async (_, _) =>
         {
@@ -204,30 +237,33 @@ internal sealed class TextPreviewWindow : Window
         string locale = useJapanese ? "ja" : internationalLocale;
         string? romanizedLocale = useJapanese && documentLocale != "ja" && internationalLocale != "ja" ? internationalLocale : null;
         bool useEnglishFallback = documentLocale is null && !useJapanese && locale != "en";
+        string? searchLocale = UsesInMatchProfile ? internationalLocale : null;
         if (namesRequest is { } prior && prior.Locale == locale && prior.RomanizedLocale == romanizedLocale &&
-            prior.UseEnglishFallback == useEnglishFallback && prior.Folders.SequenceEqual(settings.Folders))
+            prior.UseEnglishFallback == useEnglishFallback && prior.SearchLocale == searchLocale && prior.Folders.SequenceEqual(settings.Folders))
             return;
 
         loadingNames?.Cancel();
         names = null;
         namesRequest = null;
         NamesLoading = Task.CompletedTask;
-        if (settings.IsEmpty || input.Text?.Contains('<') != true && speaker.Text?.Contains('<') != true)
+        if (settings.IsEmpty || input.Text?.Contains('<') != true && speaker.Text?.Contains('<') != true &&
+            (searchLocale is null || string.IsNullOrWhiteSpace(speaker.Text)))
             return;
 
-        namesRequest = (settings.Folders, locale, romanizedLocale, useEnglishFallback);
-        NamesLoading = LoadNamesAsync(settings, locale, romanizedLocale, useEnglishFallback);
+        namesRequest = (settings.Folders, locale, romanizedLocale, useEnglishFallback, searchLocale);
+        NamesLoading = LoadNamesAsync(settings, locale, romanizedLocale, useEnglishFallback, searchLocale);
     }
 
-    private async Task LoadNamesAsync(PreviewDumpSettings settings, string locale, string? romanizedLocale, bool useEnglishFallback)
+    private async Task LoadNamesAsync(PreviewDumpSettings settings, string locale, string? romanizedLocale, bool useEnglishFallback,
+        string? searchLocale)
     {
         using var request = new CancellationTokenSource();
         loadingNames = request;
         try
         {
             VictoryRoadNames? loaded = await Task.Run(() =>
-                VictoryRoadNames.Load(settings, locale, request.Token, romanizedLocale) ??
-                (useEnglishFallback ? VictoryRoadNames.Load(settings, "en", request.Token) : null),
+                VictoryRoadNames.Load(settings, locale, request.Token, romanizedLocale, searchLocale) ??
+                (useEnglishFallback ? VictoryRoadNames.Load(settings, "en", request.Token, searchLocale: searchLocale) : null),
                 request.Token);
             if (closed || request.IsCancellationRequested) return;
             names = loaded;
@@ -335,6 +371,7 @@ internal sealed class TextPreviewWindow : Window
             }
             Control shown = inMatch ? matchCanvas : canvas;
             side.IsVisible = inMatch;
+            UpdateVersionControls();
             if (!keepEditor) ShowEditor(shown);
             else if (Content is StackPanel editor && !ReferenceEquals(editor.Children[0], shown)) editor.Children[0] = shown;
             UpdateTopmost();
@@ -398,12 +435,15 @@ internal sealed class TextPreviewWindow : Window
         BindText(speakerLabel, TextBlock.TextProperty, "Ui.Speaker");
         Add(row, speakerLabel, 2);
         Add(row, speaker, 3);
+        characterRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 24, Children = { versionRow, kitRow, keeper, worn } };
+        UpdateVersionControls();
         Content = new StackPanel
         {
             Margin = new Thickness(12), Spacing = 8,
             Children =
             {
                 shown, row, input,
+                characterRow,
                 new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { side, animate, save } },
                 status
             }
@@ -445,35 +485,42 @@ internal sealed class TextPreviewWindow : Window
 
     private void RefreshPortraits()
     {
-        // Until the names are read, the tag cannot be told apart from an unknown one.
+        // Until the names are read, the character cannot be told apart from an unknown one.
         if (requested is not { } settings || !NamesLoading.IsCompleted && names is null) return;
         uint? next = names?.Character(speaker.Text ?? "");
         if (next == character) return;
         ClearPortraits();
         character = next;
-        if (next is { } id) PortraitsLoading = LoadPortraitsAsync(characterModels ??= new(settings), id);
+        if (next is { } id) PortraitsLoading = LoadPortraitsAsync(characterModels ??= new(settings), names!.Namesakes(id));
     }
 
-    private async Task LoadPortraitsAsync(CharacterModelLoader models, uint id)
+    private async Task LoadPortraitsAsync(CharacterModelLoader models, IReadOnlyList<uint> namesakes)
     {
+        loadingPortraits?.Cancel();
         using var request = new CancellationTokenSource();
         loadingPortraits = request;
         var token = request.Token;
+        InMatchPortraits? loaded = null;
         try
         {
-            var loaded = await Task.Run(async () => await models.Load(id, token) is { } model
-                ? new InMatchPortraits(
-                    CharacterPortrait.Render(model, InMatchProfile.PortraitSize, facesLeft: false, token),
-                    CharacterPortrait.Render(model, InMatchProfile.PortraitSize, facesLeft: true, token))
-                : null, token);
-            if (closed || request.IsCancellationRequested)
+            if (versions.Count == 0)
             {
-                loaded?.Dispose();
-                return;
+                var found = await Task.Run(() => models.Versions(namesakes, token), token);
+                if (closed || request.IsCancellationRequested) return;
+                versions = found;
+                if (found.Count > 0) ChooseDefaultKit();
             }
-            portraits = loaded;
-            textLayerDirty = true;
-            QueuePaint();
+            UpdateVersionControls();
+            if (versions.Count > 0)
+            {
+                var shown = versions[version].Kits[kit].Look(keeper.IsChecked == true);
+                bool isWorn = worn.IsChecked == true;
+                loaded = await Task.Run(async () => await models.Load(shown, isWorn, token) is { } model
+                    ? new InMatchPortraits(
+                        CharacterPortrait.Render(model, InMatchProfile.PortraitSize, facesLeft: false, token),
+                        CharacterPortrait.Render(model, InMatchProfile.PortraitSize, facesLeft: true, token))
+                    : null, token);
+            }
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception error)
@@ -485,6 +532,61 @@ internal sealed class TextPreviewWindow : Window
         {
             if (ReferenceEquals(loadingPortraits, request)) loadingPortraits = null;
         }
+
+        if (closed || request.IsCancellationRequested)
+        {
+            loaded?.Dispose();
+            return;
+        }
+        portraits?.Dispose();
+        portraits = loaded;
+        textLayerDirty = true;
+        QueuePaint();
+    }
+
+    private void ShowVersion(int step)
+    {
+        if (versions.Count == 0) return;
+        version = (version + step + versions.Count) % versions.Count;
+        ChooseDefaultKit();
+        ReloadPortraits();
+    }
+
+    private void ChooseDefaultKit()
+    {
+        kit = versions[version].FirstKit;
+        // The caller draws the character once with everything chosen.
+        choosingKit = true;
+        keeper.IsChecked = versions[version].IsKeeper;
+        choosingKit = false;
+    }
+
+    private void ShowKit(int step)
+    {
+        if (versions.Count == 0) return;
+        int count = versions[version].Kits.Count;
+        kit = (kit + step + count) % count;
+        ReloadPortraits();
+    }
+
+    private void ReloadPortraits()
+    {
+        if (!choosingKit && characterModels is { } models && versions.Count > 0)
+            PortraitsLoading = LoadPortraitsAsync(models, []);
+    }
+
+    private void UpdateVersionControls()
+    {
+        versionRow.IsVisible = UsesInMatchProfile && versions.Count > 1;
+        versionNumber.Text = $"{version + 1} / {versions.Count}";
+        var kits = versions.Count > 0 ? versions[version].Kits : [];
+        var current = kits.Count > 0 ? kits[kit] : null;
+        kitRow.IsVisible = UsesInMatchProfile && kits.Count > 1;
+        if (current is not null)
+            kitName.Text = names?.Uniform(current.Id) ?? names?.Team(current.Team) ?? current.Code ?? Translate("Ui.DefaultUniform");
+        keeper.IsVisible = UsesInMatchProfile && current is not null && current.Fielder != current.Keeper;
+        worn.IsVisible = UsesInMatchProfile && current?.Look(keeper.IsChecked == true).HasWornCopy == true;
+        characterRow?.IsVisible = versionRow.IsVisible || kitRow.IsVisible || keeper.IsVisible || worn.IsVisible;
     }
 
     private void ClearPortraits()
@@ -493,6 +595,10 @@ internal sealed class TextPreviewWindow : Window
         portraits?.Dispose();
         portraits = null;
         character = null;
+        versions = [];
+        version = 0;
+        kit = 0;
+        UpdateVersionControls();
     }
 
     private void SetStatus(string? key)

@@ -139,6 +139,7 @@
   "Ui.CustomOutputFolder": "Custom output folder",
   "Ui.Cut": "Cut",
   "Ui.DecisionsRequiresOutput": "--decisions requires --output.",
+  "Ui.DefaultUniform": "Default",
   "Ui.DestinationOpenChooseAnotherName": "That destination is open in a tab. Choose a different filename.",
   "Ui.DiscardAndClose": "Discard and close",
   "Ui.DiscardChangesAndClose": "Discard changes and close {0}?",
@@ -228,6 +229,7 @@
   "Ui.KeepEditing": "Keep editing",
   "Ui.KeepPreviewOnTop": "Keep preview on top",
   "Ui.KeepValueFor": "Keep value for ",
+  "Ui.KeeperUniform": "Goalkeeper",
   "Ui.Language": "Language",
   "Ui.LeftSide": "Left",
   "Ui.LineColumn": "Line {0}, column {1}: {2}",
@@ -259,6 +261,8 @@
   "Ui.NewBatchesOnlyNeedADestinationFor": "New batches only need a destination. For a batch from the old Batch Editor, first select the folder containing the original CFG files.",
   "Ui.NextMatch": "Next match",
   "Ui.NextMatchEnter": "Next match (Enter)",
+  "Ui.NextUniform": "Next uniform",
+  "Ui.NextVersion": "Next version",
   "Ui.NoChangedEntriesRemain": "No changed entries remain.",
   "Ui.NoEntriesMatchTheFilters": "No entries match the filters.",
   "Ui.NoFilesWereModified": "No files were modified.",
@@ -293,6 +297,8 @@
   "Ui.PreviewText": "Preview text",
   "Ui.PreviousMatch": "Previous match",
   "Ui.PreviousMatchShiftEnter": "Previous match (Shift+Enter)",
+  "Ui.PreviousUniform": "Previous uniform",
+  "Ui.PreviousVersion": "Previous version",
   "Ui.Profile": "Profile",
   "Ui.Raw": "Raw",
   "Ui.ReadStructureCatalogsFromDataAndApply": "Read Structure catalogs from data and apply them to every open file. Unsaved document edits are preserved; Undo and Redo history is cleared.",
@@ -470,5 +476,6 @@
   "Ui.Vector": "Vector",
   "Ui.WaitForTheCurrentOperationBeforeSwitching": "Wait for the current operation before switching files.",
   "Ui.WaitForTheCurrentOperationToFinish": "Wait for the current operation to finish before closing.",
-  "Ui.WaitUntilTheCurrentOperationFinishes": "Wait until the current operation finishes."
+  "Ui.WaitUntilTheCurrentOperationFinishes": "Wait until the current operation finishes.",
+  "Ui.WornUniform": "Worn"
 }

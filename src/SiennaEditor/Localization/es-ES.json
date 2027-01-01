@@ -139,6 +139,7 @@
   "Ui.CustomOutputFolder": "Carpeta de destino personalizada",
   "Ui.Cut": "Cortar",
   "Ui.DecisionsRequiresOutput": "--decisions requiere --output.",
+  "Ui.DefaultUniform": "Por defecto",
   "Ui.DestinationOpenChooseAnotherName": "El destino está abierto en una pestaña. Elige otro nombre de archivo.",
   "Ui.DiscardAndClose": "Descartar y cerrar",
   "Ui.DiscardChangesAndClose": "¿Quieres descartar los cambios y cerrar {0}?",
@@ -228,6 +229,7 @@
   "Ui.KeepEditing": "Seguir editando",
   "Ui.KeepPreviewOnTop": "Mantener la vista previa en primer plano",
   "Ui.KeepValueFor": "Conservar valor de ",
+  "Ui.KeeperUniform": "Portero",
   "Ui.Language": "Idioma",
   "Ui.LeftSide": "Izquierda",
   "Ui.LineColumn": "Línea {0}, columna {1}: {2}",
@@ -259,6 +261,8 @@
   "Ui.NewBatchesOnlyNeedADestinationFor": "Para un lote nuevo, basta con elegir un destino. Si el lote procede de Batch Editor, selecciona primero la carpeta con los CFG originales.",
   "Ui.NextMatch": "Coincidencia siguiente",
   "Ui.NextMatchEnter": "Coincidencia siguiente (Intro)",
+  "Ui.NextUniform": "Uniforme siguiente",
+  "Ui.NextVersion": "Versión siguiente",
   "Ui.NoChangedEntriesRemain": "No quedan entradas modificadas.",
   "Ui.NoEntriesMatchTheFilters": "Ninguna entrada coincide con los filtros.",
   "Ui.NoFilesWereModified": "Ningún archivo se ha modificado.",
@@ -293,6 +297,8 @@
   "Ui.PreviewText": "Texto de previsualización",
   "Ui.PreviousMatch": "Coincidencia anterior",
   "Ui.PreviousMatchShiftEnter": "Coincidencia anterior (Mayús+Intro)",
+  "Ui.PreviousUniform": "Uniforme anterior",
+  "Ui.PreviousVersion": "Versión anterior",
   "Ui.Profile": "Perfil",
   "Ui.Raw": "En bruto",
   "Ui.ReadStructureCatalogsFromDataAndApply": "Lee los catálogos de estructuras de la carpeta data y los aplica a todos los archivos abiertos. Conserva los cambios sin guardar y borra el historial de deshacer y rehacer.",
@@ -470,5 +476,6 @@
   "Ui.Vector": "Vector",
   "Ui.WaitForTheCurrentOperationBeforeSwitching": "Espera a que termine la operación en curso antes de cambiar de archivo.",
   "Ui.WaitForTheCurrentOperationToFinish": "Espera a que termine la operación en curso antes de cerrar.",
-  "Ui.WaitUntilTheCurrentOperationFinishes": "Espera a que termine la operación en curso."
+  "Ui.WaitUntilTheCurrentOperationFinishes": "Espera a que termine la operación en curso.",
+  "Ui.WornUniform": "Desgastado"
 }

@@ -1,5 +1,6 @@
 using System.IO.Hashing;
 using System.Text;
+using System.Text.RegularExpressions;
 using CFGBINManager;
 using VictoryTool.Application.Text;
 
@@ -11,13 +12,19 @@ internal sealed class VictoryRoadNames(
     Dictionary<(uint Id, int Form), string> names,
     Dictionary<uint, uint> mapTags,
     Dictionary<(uint Id, int Form), string> maps,
+    Dictionary<(uint Id, int Form), string> teams,
+    Dictionary<uint, string> uniforms,
+    Dictionary<string, uint> charactersByName,
     bool japanese)
 {
     private const string CharacterDirectory = "data/common/gamedata/character";
     private const string MapDirectory = "data/common/gamedata/map";
+    private const string ItemDirectory = "data/common/gamedata/item";
     private const string NamesFile = "chara_text.cfg.bin";
     private const string RomanizedNamesFile = "chara_text_roma.cfg.bin";
     private const string MapsFile = "map_text.cfg.bin";
+    private const string TeamsFile = "team_text.cfg.bin";
+    private const string ItemsFile = "item_text.cfg.bin";
     private const int FullName = 0;
     private const int FamilyName = 11;
     private const int GivenName = 12;
@@ -33,13 +40,15 @@ internal sealed class VictoryRoadNames(
     });
 
     internal static VictoryRoadNames? Load(PreviewDumpSettings settings, string locale, CancellationToken token,
-        string? romanizedLocale = null)
+        string? romanizedLocale = null, string? searchLocale = null)
     {
         var source = new PreviewDump(settings);
         if (!source.HasNameSource) return null;
         string textDirectory = "data/common/text/" + locale;
         string namesPath = textDirectory + "/" + NamesFile;
         string mapsPath = textDirectory + "/" + MapsFile;
+        string teamsPath = textDirectory + "/" + TeamsFile;
+        string itemsPath = textDirectory + "/" + ItemsFile;
         var directories = new List<string> { CharacterDirectory, MapDirectory, textDirectory };
         string? romanizedPath = null;
         if (romanizedLocale is not null)
@@ -48,6 +57,16 @@ internal sealed class VictoryRoadNames(
             if (romanizedDirectory != textDirectory) directories.Add(romanizedDirectory);
             romanizedPath = romanizedDirectory + "/" + RomanizedNamesFile;
         }
+        bool readsUniforms = searchLocale is not null;
+        if (readsUniforms) directories.Add(ItemDirectory);
+        // A character can be written with its international or its Japanese name, in either alphabet.
+        string[] searchPaths = searchLocale is null ? [] :
+        [
+            $"data/common/text/{searchLocale}/{NamesFile}", $"data/common/text/{searchLocale}/{RomanizedNamesFile}",
+            $"data/common/text/ja/{NamesFile}"
+        ];
+        foreach (string path in searchPaths)
+            if (path[..path.LastIndexOf('/')] is var directory && !directories.Contains(directory)) directories.Add(directory);
         var files = source.ReadMatchingResources(directories, Matches, Complete, token);
         if (!files.TryGetValue(namesPath, out var namesData) ||
             Latest(CharacterDirectory, "chara_base_") is not { } baseData ||
@@ -89,13 +108,45 @@ internal sealed class VictoryRoadNames(
                 System.Diagnostics.Trace.WriteLine(error);
             }
         }
-        return new(characterTexts, tags, names, mapTags, maps, locale == "ja");
+        var teams = files.TryGetValue(teamsPath, out var teamsData) ? ReadNames(teamsData) : [];
+        return new(characterTexts, tags, names, mapTags, maps, teams, ReadUniforms(), IndexNames(), locale == "ja");
+
+        // Uniforms are named by the item that gives them to a team.
+        Dictionary<uint, string> ReadUniforms()
+        {
+            var result = new Dictionary<uint, string>();
+            if (!files.TryGetValue(itemsPath, out var itemTexts) || Latest(ItemDirectory, "item_config_") is not { } items) return result;
+            var itemNames = ReadNames(itemTexts);
+            foreach (var row in Decode(items).FindRows("ITEM_FASHION_INFO"))
+                if (row.Values.Count > 18 && Id(row, 18) is not 0 and var uniform &&
+                    itemNames.TryGetValue((Id(row, 2), FullName), out string? name)) result.TryAdd(uniform, name);
+            return result;
+        }
+
+        // Of those with the same name, a character with a tag is the one the game usually refers to.
+        Dictionary<string, uint> IndexNames()
+        {
+            var index = new Dictionary<string, uint>(StringComparer.Ordinal);
+            var tagged = tags.Values.Select(tag => tag.Item1).ToHashSet();
+            var ordered = characterTexts.OrderByDescending(character => tagged.Contains(character.Key)).ToList();
+            foreach (string path in searchPaths)
+            {
+                if (!files.TryGetValue(path, out var data)) continue;
+                var texts = path == namesPath && romanizedPath is null ? names : ReadNames(data);
+                foreach (var (character, text) in ordered)
+                    if (texts.TryGetValue((text, FullName), out string? name) && SearchKey(name) is { Length: > 0 } key)
+                        index.TryAdd(key, character);
+            }
+            return index;
+        }
 
         bool Complete(IEnumerable<string> paths) => paths.Contains(namesPath, StringComparer.Ordinal) &&
             paths.Any(path => FileVersion(path, CharacterDirectory, "chara_base_") is not null) &&
             paths.Any(path => FileVersion(path, CharacterDirectory, "chara_name_tag_") is not null);
 
-        bool Matches(string path) => path == namesPath || path == romanizedPath || path == mapsPath ||
+        bool Matches(string path) => path == namesPath || path == romanizedPath || path == mapsPath || path == teamsPath ||
+            readsUniforms && (path == itemsPath || FileVersion(path, ItemDirectory, "item_config_") is not null) ||
+            searchPaths.Contains(path) ||
             FileVersion(path, CharacterDirectory, "chara_base_") is not null ||
             FileVersion(path, CharacterDirectory, "chara_name_tag_") is not null ||
             FileVersion(path, MapDirectory, "map_name_tag_") is not null;
@@ -158,14 +209,41 @@ internal sealed class VictoryRoadNames(
         return result.ToString();
     }
 
-    /// <summary>The character named by the first character tag in the text.</summary>
+    /// <summary>Japanese names keep the reading of their characters, as in "[雷門/らいもん]".</summary>
+    private static string WithoutReadings(string name) => Regex.Replace(name, @"\[([^/\]]*)/[^\]]*\]", "$1");
+
+    /// <summary>The name without accents, spaces, capital letters or the reading of its characters.</summary>
+    private static string SearchKey(string name)
+    {
+        var result = new StringBuilder(name.Length);
+        foreach (char letter in WithoutReadings(name).Normalize(NormalizationForm.FormD))
+            if (letter is not (>= '\u0300' and <= '\u036f') && !char.IsWhiteSpace(letter)) result.Append(char.ToLowerInvariant(letter));
+        return result.ToString();
+    }
+
+    internal string? Team(uint text) => teams.TryGetValue((text, FullName), out string? name) ? WithoutReadings(name) : null;
+
+    internal string? Uniform(uint id) => uniforms.TryGetValue(id, out string? name) ? WithoutReadings(Expand(name)) : null;
+
+    /// <summary>The character named by the first character tag in the text, or by the text itself.</summary>
     internal uint? Character(string text)
     {
+        if (!text.Contains('<')) return charactersByName.TryGetValue(SearchKey(text), out uint character) ? character : null;
         foreach (var reference in GameTextParser.Parse(text).Nodes.OfType<GameTextCharacterReference>())
             if (reference.Kind != CharacterReferenceKind.MapName && tags.TryGetValue(TagId(reference.Tag), out var tag))
                 return tag.Character;
         return null;
     }
+
+    /// <summary>The characters with the same full name, starting with the given one.</summary>
+    internal IReadOnlyList<uint> Namesakes(uint character)
+    {
+        if (FullNameOf(character) is not { } name) return [character];
+        return [character, .. characterTexts.Keys.Where(other => other != character && FullNameOf(other) == name)];
+    }
+
+    private string? FullNameOf(uint character) =>
+        characterTexts.TryGetValue(character, out uint id) ? names.GetValueOrDefault((id, FullName)) : null;
 
     private static uint TagId(string tag) => Crc32.HashToUInt32(Encoding.ASCII.GetBytes(tag));
 
