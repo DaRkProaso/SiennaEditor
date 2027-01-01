@@ -349,6 +349,7 @@
   "Ui.SaveReconstructedBIN": "Save reconstructed BIN",
   "Ui.Search": "Search",
   "Ui.SearchMergeEntriesAndValues": "Search merge entries and values",
+  "Ui.SecondUniform": "second kit",
   "Ui.SelectADestinationEntry": "Select a destination entry.",
   "Ui.SelectAFolderContainingBINFiles": "Select a folder containing BIN files",
   "Ui.SelectAListOrEntryFirst": "Select a list or entry first.",

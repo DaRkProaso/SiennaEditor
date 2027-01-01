@@ -584,6 +584,7 @@ internal sealed class TextPreviewWindow : Window
         kitRow.IsVisible = UsesInMatchProfile && kits.Count > 1;
         if (current is not null)
             kitName.Text = names?.Uniform(current.Id) ?? names?.Team(current.Team) ?? current.Code ?? Translate("Ui.DefaultUniform");
+        if (current?.Look(keeper.IsChecked == true).IsSecond == true) kitName.Text += $" ({Translate("Ui.SecondUniform")})";
         keeper.IsVisible = UsesInMatchProfile && current is not null && current.Fielder != current.Keeper;
         worn.IsVisible = UsesInMatchProfile && current?.Look(keeper.IsChecked == true).HasWornCopy == true;
         characterRow?.IsVisible = versionRow.IsVisible || kitRow.IsVisible || keeper.IsVisible || worn.IsVisible;

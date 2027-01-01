@@ -8,7 +8,8 @@ using VictoryTool.G4.Textures;
 namespace SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad.InMatch;
 
 /// <summary>The clothes of a uniform, which for some characters also change the head.</summary>
-internal sealed record KitLook(uint Model, uint Uniform, bool HasWornCopy);
+/// <param name="IsSecond">Whether the character wears the second uniform when the team wears the first.</param>
+internal sealed record KitLook(uint Model, uint Uniform, bool HasWornCopy, bool IsSecond = false);
 
 /// <summary>A uniform that a character wears.</summary>
 /// <param name="Id">The uniform in the game tables, or 0 for clothes that are not one.</param>
@@ -123,15 +124,27 @@ internal sealed class CharacterModelLoader(PreviewDumpSettings settings)
             if (!data.Uniforms.TryGetValue(kit, out var uniforms)) return;
             var change = special?.GetValueOrDefault(kit);
             uint model = change is { Model: not 0 } && HasModel(tables, change.Model) ? change.Model : character.Model;
-            var fielder = Look(change is { Fielder: not 0 } ? change.Fielder : uniforms.Fielder, model);
-            var keeper = Look(change is { Keeper: not 0 } ? change.Keeper : uniforms.Keeper, model);
+            var fielder = Changed(uniforms.Fielder, change?.Fielder ?? 0, model);
+            var keeper = Changed(uniforms.Keeper, change?.Keeper ?? 0, model);
             if ((isKeeper ? keeper : fielder) is not { } look) return;
             string code = tables.ClothesNames[look.Uniform];
             // Outside the character's teams, away and worn copies would only repeat the same uniforms.
-            if (team == 0 && (code.EndsWith("_20", StringComparison.Ordinal) || code.EndsWith("_50", StringComparison.Ordinal) ||
+            if (team == 0 && !look.IsSecond && (code.EndsWith("_20", StringComparison.Ordinal) || code.EndsWith("_50", StringComparison.Ordinal) ||
                 code.EndsWith("_60", StringComparison.Ordinal))) return;
-            if (kits.Exists(other => other.Look(isKeeper) == look)) return;
-            kits.Add(new(kit, team != 0 ? team : data.TeamNames.GetValueOrDefault(look.Uniform), code, fielder ?? look, keeper ?? look));
+            if (kits.Exists(other => other.Look(isKeeper) is var known && known.Uniform == look.Uniform && known.Model == look.Model)) return;
+            // Copies of a uniform for one moment of the story are named by the original, which comes first.
+            uint original = data.Uniforms.First(other => other.Value == uniforms).Key;
+            kits.Add(new(original, team != 0 ? team : data.TeamNames.GetValueOrDefault(isKeeper ? uniforms.Keeper : uniforms.Fielder), code, fielder ?? look, keeper ?? look));
+        }
+
+        KitLook? Changed(uint uniform, uint change, uint model)
+        {
+            if (change == 0 || change == uniform) return Look(uniform, model);
+            return Look(change, model) is not { } look ? null : look with
+            {
+                IsSecond = tables.ClothesNames[change].EndsWith("_20", StringComparison.Ordinal) &&
+                    tables.ClothesNames.GetValueOrDefault(uniform)?.EndsWith("_10", StringComparison.Ordinal) == true
+            };
         }
 
         KitLook? Look(uint uniform, uint model) =>
