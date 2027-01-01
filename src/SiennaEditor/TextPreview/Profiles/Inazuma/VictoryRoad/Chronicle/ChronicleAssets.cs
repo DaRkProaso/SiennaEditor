@@ -19,11 +19,14 @@ internal sealed record ChronicleAssets(ChronicleFont Font, SKImage[] Atlas, Chro
         string atlasPath = $"data/dx11/font/{fontName}/font.g4tx";
         var resources = dump.ReadResources([metricsPath, atlasPath, BackgroundPath, MotionPath, CursorPath, DialoguePath],
             metricsPath, atlasPath, token);
-        byte[] metrics = resources[metricsPath];
-        byte[] atlasData = resources[atlasPath];
+        var (background, cursor) = await BuildVisuals(resources, new BcDecoder(), token);
+        var (font, atlas) = ReadFont(resources[metricsPath], resources[atlasPath], fontName, token);
+        return new(font, atlas, background, cursor);
+    }
 
+    internal static (ChronicleFont Font, SKImage[] Atlas) ReadFont(byte[] metrics, byte[] atlasData, string fontName, CancellationToken token)
+    {
         var font = ChronicleFont.Read(metrics, enableRuby: fontName == "font_ja");
-        var decoder = new BcDecoder();
         var fontTexture = G4TxDocument.Read(atlasData.AsSpan()).Textures.Single();
 
         byte[] pixels = ReadFontPixels(fontTexture);
@@ -31,7 +34,6 @@ internal sealed record ChronicleAssets(ChronicleFont Font, SKImage[] Atlas, Chro
             (font.Ruby is { } ruby && (ruby.AtlasWidth != font.AtlasWidth || ruby.AtlasHeight != font.AtlasHeight)))
             throw new InvalidDataException(Translate("Ui.TheFontMapDoesNotMatchThe"));
 
-        var (background, cursor) = await BuildVisuals(resources, decoder, token);
         var atlas = new List<SKImage>(4);
         try
         {
@@ -47,7 +49,7 @@ internal sealed record ChronicleAssets(ChronicleFont Font, SKImage[] Atlas, Chro
                 plane.SetImmutable();
                 atlas.Add(SKImage.FromBitmap(plane));
             }
-            return new(font, atlas.ToArray(), background, cursor);
+            return (font, atlas.ToArray());
         }
         catch
         {
@@ -70,7 +72,7 @@ internal sealed record ChronicleAssets(ChronicleFont Font, SKImage[] Atlas, Chro
         return data.Slice(128, length).ToArray();
     }
 
-    private static async Task<DecodedTexture> DecodeDds(BcDecoder decoder, G4TextureEntry texture, CancellationToken token)
+    internal static async Task<DecodedTexture> DecodeDds(BcDecoder decoder, G4TextureEntry texture, CancellationToken token)
     {
         if (texture.PayloadKind != G4TexturePayloadKind.Dds || texture.Payload.Length < 128)
             throw new InvalidDataException(Translate("Ui.UnsupportedPreviewTexture"));
@@ -101,7 +103,42 @@ internal sealed record ChronicleAssets(ChronicleFont Font, SKImage[] Atlas, Chro
         return new(width, height, bgra);
     }
 
-    private sealed record DecodedTexture(int Width, int Height, byte[] BgraPixels)
+    internal static (G4TextureEntry Texture, G4SubTextureEntry? Region) FindSprite(G4TxDocument document, string name)
+    {
+        var region = document.SubTextures.FirstOrDefault(sprite => sprite.Name == name);
+        return (region is null ? document.Textures.Single(texture => texture.Name == name)
+            : document.Textures[region.ParentTextureIndex], region);
+    }
+
+    internal static SKImage CropSprite(DecodedTexture image, G4SubTextureEntry? region, bool isMask)
+    {
+        int left = region?.X ?? 0, top = region?.Y ?? 0;
+        int width = region?.Width ?? image.Width, height = region?.Height ?? image.Height;
+        if (left < 0 || top < 0 || width <= 0 || height <= 0 ||
+            left + width > image.Width || top + height > image.Height)
+            throw new InvalidDataException(Translate("Ui.AChronicleSpriteLiesOutsideItsAtlas"));
+        using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul));
+        for (int row = 0; row < height; row++)
+        {
+            var pixels = image.BgraPixels.AsSpan((top + row) * image.Stride + left * 4, width * 4);
+            if (isMask)
+            {
+                for (int col = 0; col < width; col++)
+                {
+                    byte coverage = pixels[col * 4 + 2];
+                    bitmap.SetPixel(col, row, SKColors.White.WithAlpha(coverage));
+                }
+            }
+            else
+                Marshal.Copy(image.BgraPixels, (top + row) * image.Stride + left * 4,
+                    bitmap.GetPixels() + row * bitmap.RowBytes, pixels.Length);
+        }
+
+        bitmap.SetImmutable();
+        return SKImage.FromBitmap(bitmap);
+    }
+
+    internal sealed record DecodedTexture(int Width, int Height, byte[] BgraPixels)
     {
         public int Stride => Width * 4;
     }
@@ -128,33 +165,8 @@ internal sealed record ChronicleAssets(ChronicleFont Font, SKImage[] Atlas, Chro
 
         async Task<SKImage> Sprite(G4TxDocument document, string name, bool isMask = false)
         {
-            var region = document.SubTextures.FirstOrDefault(sprite => sprite.Name == name);
-            var image = await Decode(region is null ? document.Textures.Single(texture => texture.Name == name)
-                : document.Textures[region.ParentTextureIndex]);
-            int left = region?.X ?? 0, top = region?.Y ?? 0;
-            int width = region?.Width ?? image.Width, height = region?.Height ?? image.Height;
-            if (left < 0 || top < 0 || width <= 0 || height <= 0 ||
-                left + width > image.Width || top + height > image.Height)
-                throw new InvalidDataException(Translate("Ui.AChronicleSpriteLiesOutsideItsAtlas"));
-            using var bitmap = new SKBitmap(new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Unpremul));
-            for (int row = 0; row < height; row++)
-            {
-                var pixels = image.BgraPixels.AsSpan((top + row) * image.Stride + left * 4, width * 4);
-                if (isMask)
-                {
-                    for (int col = 0; col < width; col++)
-                    {
-                        byte coverage = pixels[col * 4 + 2];
-                        bitmap.SetPixel(col, row, SKColors.White.WithAlpha(coverage));
-                    }
-                }
-                else
-                    Marshal.Copy(image.BgraPixels, (top + row) * image.Stride + left * 4,
-                        bitmap.GetPixels() + row * bitmap.RowBytes, pixels.Length);
-            }
-
-            bitmap.SetImmutable();
-            return SKImage.FromBitmap(bitmap);
+            var (texture, region) = FindSprite(document, name);
+            return CropSprite(await Decode(texture), region, isMask);
         }
 
         async Task Draw(G4TxDocument document, string name, int x, int y, int width, int height, SKCanvas target)

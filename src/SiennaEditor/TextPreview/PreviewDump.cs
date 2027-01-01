@@ -103,6 +103,24 @@ internal sealed class PreviewDump(PreviewDumpSettings settings)
         return loose;
     }
 
+    /// <summary>Reads the files that exist, without failing when one is missing.</summary>
+    internal Dictionary<string, byte[]> ReadAvailable(IReadOnlySet<string> paths, CancellationToken token)
+    {
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (string relative in paths)
+        {
+            token.ThrowIfCancellationRequested();
+            if (looseRoot is null) break;
+            string path = Path.Combine(looseRoot, relative[5..]);
+            if (File.Exists(path)) files.Add(relative, File.ReadAllBytes(path));
+        }
+        if (packedRoot is null || files.Count == paths.Count) return files;
+        foreach (var (path, data) in VictoryRoadPackReader.ReadMatching(Path.Combine(packedRoot, "data", "packs"),
+            path => paths.Contains(path) && !files.ContainsKey(path), token))
+            files.Add(path, data);
+        return files;
+    }
+
     internal bool HasNameSource
     {
         get

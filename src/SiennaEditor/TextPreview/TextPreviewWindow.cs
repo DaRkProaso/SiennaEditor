@@ -10,6 +10,7 @@ using Avalonia.Threading;
 
 using SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad;
 using SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad.Chronicle;
+using SiennaEditor.TextPreview.Profiles.Inazuma.VictoryRoad.InMatch;
 
 namespace SiennaEditor;
 
@@ -24,6 +25,7 @@ internal sealed class TextPreviewWindow : Window
     private string renderedSpeaker = "";
     internal Task NamesLoading { get; private set; } = Task.CompletedTask;
     private readonly ChroniclePreviewCanvas canvas = new();
+    private readonly InMatchPreviewCanvas matchCanvas = new();
     private readonly TextBox speaker = new();
     private readonly TextBox input = new() { AcceptsReturn = true, MinHeight = 96, MaxHeight = 144, TextWrapping = TextWrapping.Wrap };
     private readonly ComboBox profiles = new() { SelectedIndex = 0 };
@@ -37,6 +39,16 @@ internal sealed class TextPreviewWindow : Window
     private CancellationTokenSource? loading;
     private ChronicleAssets? assets;
     private ChronicleTextEffects? effects;
+    private InMatchAssets? matchAssets;
+    private InMatchRenderer? matchRenderer;
+    private InMatchPortraits? portraits;
+    private CharacterModelLoader? characterModels;
+    private readonly Button side = new();
+    private IDisposable? sideBinding;
+    private bool showsRival;
+    private CancellationTokenSource? loadingPortraits;
+    private uint? character;
+    private int requestedProfile;
     private ChronicleLayout? bodyLayout;
     private ChronicleLine? nameLayout;
     private string? fieldText;
@@ -59,7 +71,9 @@ internal sealed class TextPreviewWindow : Window
     internal Action? Connect { get; set; }
     internal Func<string, Task<bool>>? SaveField { get; set; }
     internal Task Loading { get; private set; } = Task.CompletedTask;
-    internal bool IsReady => assets is not null;
+    internal Task PortraitsLoading { get; private set; } = Task.CompletedTask;
+    internal bool IsReady => assets is not null || matchAssets is not null;
+    private bool UsesInMatchProfile => profiles.SelectedIndex == 1;
     internal string Speaker { get => speaker.Text ?? ""; set => speaker.Text = value; }
 
     public TextPreviewWindow(int renderFps = PreviewDumpSettings.DefaultRenderFps)
@@ -72,14 +86,23 @@ internal sealed class TextPreviewWindow : Window
         BindText(profiles, AutomationProperties.NameProperty, "Ui.Profile");
         BindText(speaker, AutomationProperties.NameProperty, "Ui.Speaker");
         BindText(input, AutomationProperties.NameProperty, "Ui.PreviewText");
-        var profile = new ComboBoxItem();
-        BindText(profile, ContentControl.ContentProperty, ChronicleProfile.NameKey);
-        profiles.Items.Add(profile);
+        foreach (string nameKey in (ReadOnlySpan<string>)[ChronicleProfile.NameKey, InMatchProfile.NameKey])
+        {
+            var profile = new ComboBoxItem();
+            BindText(profile, ContentControl.ContentProperty, nameKey);
+            profiles.Items.Add(profile);
+        }
         profiles.SelectedIndex = 0;
+        profiles.SelectionChanged += (_, _) =>
+        {
+            if (profiles.SelectedIndex >= 0 && requested is { } settings) RefreshFont(settings);
+        };
         RenderFps = renderFps;
         BindText(animate, ContentControl.ContentProperty, "Ui.TypewriteText");
 
         animate.Click += (_, _) => StartAnimation();
+        ShowSide(rival: false);
+        side.Click += (_, _) => ShowSide(!showsRival);
         BindText(save, ContentControl.ContentProperty, "Ui.Save");
         save.Click += async (_, _) =>
         {
@@ -112,9 +135,11 @@ internal sealed class TextPreviewWindow : Window
             closed = true;
             activation.Dispose();
             statusBinding?.Dispose();
+            sideBinding?.Dispose();
             loading?.Cancel();
             loadingNames?.Cancel();
             ClearAssets();
+            ClearPortraits();
         };
     }
 
@@ -232,14 +257,20 @@ internal sealed class TextPreviewWindow : Window
         string effectiveFont = EffectiveFont();
         bool sameFolders = requested is not null && requested.Folders.SequenceEqual(settings.Folders);
         requested = settings;
-        if (sameFolders && font == effectiveFont)
+        if (!sameFolders)
+        {
+            ClearPortraits();
+            characterModels = null;
+        }
+        if (sameFolders && font == effectiveFont && requestedProfile == profiles.SelectedIndex)
         {
             Relayout();
             return;
         }
 
         font = effectiveFont;
-        bool keepEditor = sameFolders && Content is StackPanel panel && panel.Children.Contains(canvas);
+        requestedProfile = profiles.SelectedIndex;
+        bool keepEditor = sameFolders && Content is StackPanel panel && panel.Children.Contains(input);
         Loading = ReloadAsync(settings, keepEditor);
     }
 
@@ -279,19 +310,33 @@ internal sealed class TextPreviewWindow : Window
         try
         {
             string fontName = font;
-            var loaded = await Task.Run(() => ChronicleAssets.Load(settings, fontName, request.Token), request.Token);
+            bool inMatch = UsesInMatchProfile;
+            IDisposable loaded = inMatch
+                ? await Task.Run(() => InMatchAssets.Load(settings, fontName, request.Token), request.Token)
+                : await Task.Run(() => ChronicleAssets.Load(settings, fontName, request.Token), request.Token);
             if (closed || request.IsCancellationRequested)
             {
                 loaded.Dispose();
                 return;
             }
             if (keepEditor) ClearAssets();
-            assets = loaded;
-            effects = new(loaded);
-            canvas.ShowBackground(new ChronicleBackdropView(loaded.Background));
-            using var cursorPng = new MemoryStream(loaded.Cursor, writable: false);
-            canvas.ShowCursor(new Bitmap(cursorPng));
-            if (!keepEditor) ShowEditor();
+            if (loaded is InMatchAssets match)
+            {
+                matchAssets = match;
+                matchRenderer = new(match);
+            }
+            else if (loaded is ChronicleAssets chronicle)
+            {
+                assets = chronicle;
+                effects = new(chronicle.Font, chronicle.Atlas);
+                canvas.ShowBackground(new ChronicleBackdropView(chronicle.Background));
+                using var cursorPng = new MemoryStream(chronicle.Cursor, writable: false);
+                canvas.ShowCursor(new Bitmap(cursorPng));
+            }
+            Control shown = inMatch ? matchCanvas : canvas;
+            side.IsVisible = inMatch;
+            if (!keepEditor) ShowEditor(shown);
+            else if (Content is StackPanel editor && !ReferenceEquals(editor.Children[0], shown)) editor.Children[0] = shown;
             UpdateTopmost();
             presentedBackgroundTime = 0;
             Relayout();
@@ -341,7 +386,7 @@ internal sealed class TextPreviewWindow : Window
         }
     }
 
-    private void ShowEditor()
+    private void ShowEditor(Control shown)
     {
         DetachEditorControls();
         var row = new Grid { ColumnDefinitions = new("Auto,Auto,Auto,*"), ColumnSpacing = 8 };
@@ -358,8 +403,8 @@ internal sealed class TextPreviewWindow : Window
             Margin = new Thickness(12), Spacing = 8,
             Children =
             {
-                canvas, row, input,
-                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { animate, save } },
+                shown, row, input,
+                new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Children = { side, animate, save } },
                 status
             }
         };
@@ -374,7 +419,7 @@ internal sealed class TextPreviewWindow : Window
     private void Relayout()
     {
         StopAnimation();
-        if (assets is not { Font: var currentFont }) return;
+        if ((matchAssets?.Font ?? assets?.Font) is not { } currentFont) return;
         bodyLayout = currentFont.Layout(renderedBody);
         var name = currentFont.Layout(renderedSpeaker, reserveRubyWidth: false);
         nameLayout = name.Lines[0];
@@ -383,7 +428,71 @@ internal sealed class TextPreviewWindow : Window
         widthRate = ChroniclePreviewCanvas.WidthRate(bodyLayout, currentFont.HorizontalScale);
         animate.IsEnabled = visibleUnits > 0;
         SetStatus(bodyLayout.Missing.Count + name.Missing.Count > 0 ? "Ui.SomeCharactersAreMissingFromTheFont" : null);
+        if (matchAssets is not null) RefreshPortraits();
         QueuePaint();
+    }
+
+    /// <summary>The player's team speaks from the left and the rival from the right.</summary>
+    private void ShowSide(bool rival)
+    {
+        showsRival = rival;
+        sideBinding?.Dispose();
+        sideBinding = BindText(side, ContentControl.ContentProperty, rival ? "Ui.RightSide" : "Ui.LeftSide");
+        if (matchRenderer is null) return;
+        textLayerDirty = true;
+        QueuePaint();
+    }
+
+    private void RefreshPortraits()
+    {
+        // Until the names are read, the tag cannot be told apart from an unknown one.
+        if (requested is not { } settings || !NamesLoading.IsCompleted && names is null) return;
+        uint? next = names?.Character(speaker.Text ?? "");
+        if (next == character) return;
+        ClearPortraits();
+        character = next;
+        if (next is { } id) PortraitsLoading = LoadPortraitsAsync(characterModels ??= new(settings), id);
+    }
+
+    private async Task LoadPortraitsAsync(CharacterModelLoader models, uint id)
+    {
+        using var request = new CancellationTokenSource();
+        loadingPortraits = request;
+        var token = request.Token;
+        try
+        {
+            var loaded = await Task.Run(async () => await models.Load(id, token) is { } model
+                ? new InMatchPortraits(
+                    CharacterPortrait.Render(model, InMatchProfile.PortraitSize, facesLeft: false, token),
+                    CharacterPortrait.Render(model, InMatchProfile.PortraitSize, facesLeft: true, token))
+                : null, token);
+            if (closed || request.IsCancellationRequested)
+            {
+                loaded?.Dispose();
+                return;
+            }
+            portraits = loaded;
+            textLayerDirty = true;
+            QueuePaint();
+        }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
+        catch (Exception error)
+        {
+            // The text can still be checked without its character.
+            Trace.WriteLine(error);
+        }
+        finally
+        {
+            if (ReferenceEquals(loadingPortraits, request)) loadingPortraits = null;
+        }
+    }
+
+    private void ClearPortraits()
+    {
+        loadingPortraits?.Cancel();
+        portraits?.Dispose();
+        portraits = null;
+        character = null;
     }
 
     private void SetStatus(string? key)
@@ -397,7 +506,7 @@ internal sealed class TextPreviewWindow : Window
 
     internal void StartAnimation()
     {
-        if (bodyLayout is not { Count: > 0 } || effects is null) return;
+        if (bodyLayout is not { Count: > 0 } || !IsReady) return;
         if (elapsed.IsRunning || startOnNextPaint)
         {
             StopAnimation();
@@ -473,6 +582,12 @@ internal sealed class TextPreviewWindow : Window
 
     private void Paint()
     {
+        if (matchRenderer is not null && bodyLayout is not null && nameLayout is not null)
+        {
+            matchCanvas.Show(matchRenderer.Render(bodyLayout, nameLayout, visibleUnits, portraits, showsRival));
+            textLayerDirty = false;
+            return;
+        }
         if (effects is null || assets is null || bodyLayout is null || nameLayout is null) return;
         double origin = ChroniclePreviewCanvas.TextOrigin(widthRate);
         if (textLayerDirty)
@@ -507,6 +622,11 @@ internal sealed class TextPreviewWindow : Window
         effects = null;
         assets?.Dispose();
         assets = null;
+        matchCanvas.Show(null);
+        matchRenderer?.Dispose();
+        matchRenderer = null;
+        matchAssets?.Dispose();
+        matchAssets = null;
         bodyLayout = null;
         nameLayout = null;
     }

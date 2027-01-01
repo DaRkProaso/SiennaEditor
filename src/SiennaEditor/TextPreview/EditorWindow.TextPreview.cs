@@ -31,6 +31,16 @@ public sealed partial class EditorWindow
             OpenTextPreview(field);
     }
 
+    private void PreviewRecordClicked(object? sender, RoutedEventArgs args)
+    {
+        if (FindRecordText() is { } field) OpenTextPreview(field);
+    }
+
+    /// <summary>The text of the selected entry, or its first empty one when it has none written.</summary>
+    private FieldEdit? FindRecordText() =>
+        editors.FirstOrDefault(field => field is { IsString: true, IsNull: false, Text.Length: > 0 }) ??
+        editors.FirstOrDefault(field => field.IsString);
+
     private void PreviewMenuLoaded(object? sender, RoutedEventArgs args)
     {
         if (sender is MenuItem item) BindText(item, MenuItem.HeaderProperty, "Ui.Preview");

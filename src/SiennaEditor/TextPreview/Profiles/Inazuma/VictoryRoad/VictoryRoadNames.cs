@@ -22,6 +22,8 @@ internal sealed class VictoryRoadNames(
     private const int FamilyName = 11;
     private const int GivenName = 12;
 
+    internal static StructureCatalog Structures => Catalog.Value;
+
     private static readonly Lazy<StructureCatalog> Catalog = new(() =>
     {
         using var stream = typeof(VictoryRoadNames).Assembly.GetManifestResourceStream("structure.cfg")
@@ -124,7 +126,7 @@ internal sealed class VictoryRoadNames(
         }
     }
 
-    private static Version? FileVersion(string path, string directory, string prefix)
+    internal static Version? FileVersion(string path, string directory, string prefix)
     {
         string start = directory + "/" + prefix;
         return path.StartsWith(start, StringComparison.Ordinal) && path.EndsWith(".cfg.bin", StringComparison.Ordinal)
@@ -156,10 +158,21 @@ internal sealed class VictoryRoadNames(
         return result.ToString();
     }
 
+    /// <summary>The character named by the first character tag in the text.</summary>
+    internal uint? Character(string text)
+    {
+        foreach (var reference in GameTextParser.Parse(text).Nodes.OfType<GameTextCharacterReference>())
+            if (reference.Kind != CharacterReferenceKind.MapName && tags.TryGetValue(TagId(reference.Tag), out var tag))
+                return tag.Character;
+        return null;
+    }
+
+    private static uint TagId(string tag) => Crc32.HashToUInt32(Encoding.ASCII.GetBytes(tag));
+
     private string? Resolve(GameTextCharacterReference reference)
     {
         if (reference.Tag.Any(character => !char.IsAscii(character))) return null;
-        uint key = Crc32.HashToUInt32(Encoding.ASCII.GetBytes(reference.Tag));
+        uint key = TagId(reference.Tag);
         if (reference.Kind == CharacterReferenceKind.MapName)
             return mapTags.TryGetValue(key, out uint map) ? maps.GetValueOrDefault((map, FullName)) : null;
         if (!tags.TryGetValue(key, out var tag)) return null;
